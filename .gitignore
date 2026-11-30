@@ -1,0 +1,49 @@
+﻿
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+hunyuan3d_env/
+
+# External repositories
+Hunyuan3D-2/
+Hunyuan3D-2.1/
+
+# Model weights and cache
+model_cache/
+*.safetensors
+*.ckpt
+*.pth
+*.pt
+*.onnx
+
+# Generated 3D models
+*.glb
+*.obj
+*.ply
+*.stl
+
+# Input photos and private data
+legs/
+legs_processed/
+data/
+outputs/
+*.png
+*.jpg
+*.jpeg
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+
+# IDE and system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
