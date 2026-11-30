@@ -76,3 +76,39 @@ Hunyuan3D usage is subject to its upstream license.
 
 This project is a research prototype and is not
 a clinically validated medical device.
+
+## Installation on a new computer
+
+Prerequisites:
+- Windows
+- NVIDIA GPU with a compatible driver
+- Git
+- Conda
+- Internet connection for initial installation
+
+Open Anaconda Prompt in the project directory.
+
+Run:
+
+    setup.bat
+
+After installation, run:
+
+    run_generation.bat --input ../legs_processed --output outputs/leg.glb
+
+## Dependency files
+
+- requirements-full.txt: Full snapshot of the working environment.
+- requirements.txt: Main dependencies for a new installation.
+- environment.yml: Reference Conda environment.
+- setup.bat: Automated installation script.
+- download_models.py: Model weights downloader.
+- run_generation.bat: Offline generation launcher.
+
+## Installation status
+
+The original environment and offline generation
+have been successfully tested.
+
+The automated installer still requires
+validation on a clean environment.
