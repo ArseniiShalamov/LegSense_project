@@ -1,11 +1,15 @@
-
 import argparse
 from pathlib import Path
 
 import trimesh
 
 
-def calculate_volume(model_path, real_height_cm, axis="y"):
+def calculate_volume(
+    model_path,
+    real_height_cm,
+    axis="y",
+    cleaned_output=None,
+):
     if real_height_cm <= 0:
         raise ValueError("Height must be positive")
 
@@ -34,7 +38,12 @@ def calculate_volume(model_path, real_height_cm, axis="y"):
     # Calculate scale and real volume
     model_volume = abs(float(mesh.volume))
     scale = real_height_cm / model_height
-    volume_cm3 = model_volume * scale ** 3
+    volume_cm3 = model_volume * scale**3
+    # Export the validated geometry
+    if cleaned_output is not None:
+        cleaned_output = Path(cleaned_output)
+        cleaned_output.parent.mkdir(parents=True, exist_ok=True)
+        mesh.export(str(cleaned_output))
 
     return {
         "model_height": model_height,
@@ -50,15 +59,11 @@ def main():
 
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--height", type=float, required=True)
-    parser.add_argument(
-        "--axis", choices=["x", "y", "z"], default="y"
-    )
+    parser.add_argument("--axis", choices=["x", "y", "z"], default="y")
 
     args = parser.parse_args()
 
-    result = calculate_volume(
-        args.input, args.height, args.axis
-    )
+    result = calculate_volume(args.input, args.height, args.axis)
 
     print("\n--- Volume calculation ---")
     print(f"Real height: {args.height} cm")

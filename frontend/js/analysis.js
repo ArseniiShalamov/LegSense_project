@@ -38,6 +38,20 @@
   const scanBtn = $("#scan-action");
   const cancelBtn = $("#cancel-analysis");
 
+  const generationStages = [
+    "upload",
+    "queued",
+    "background",
+    "loading",
+    "generating",
+    "meshing",
+    "calculating",
+    "preparing",
+  ];
+
+  let activeGenerationStage = null;
+  let diffusionPercent = 0;
+
   let activeJobId = null;
   let cancellationRequested = false;
 
@@ -229,6 +243,9 @@
   // Disable inputs while processing.
   function lock(yes) {
     busy = yes;
+    if (!yes) {
+      stopAnimation();
+    }
     slots.forEach((s) => {
       s.querySelector("input").disabled = yes;
       s.querySelector(".remove-photo").disabled = yes;
@@ -293,6 +310,79 @@
 
   // API INTEGRATION POINT: currently starts only the demo timer.
 
+  function formatTime(seconds) {
+    if (seconds === null || seconds === undefined) {
+      return "--:--";
+    }
+
+    const minutes = Math.floor(seconds / 60);
+    const remainingSeconds = seconds % 60;
+
+    return (
+      String(minutes).padStart(2, "0") +
+      ":" +
+      String(remainingSeconds).padStart(2, "0")
+    );
+  }
+
+  function updateGenerationProgress(data) {
+    diffusionPercent = data.diffusion?.percent ?? 0;
+    const percent = data.progress_percent ?? 0;
+
+    progress.max = 100;
+    progress.value = percent;
+
+    $("#generation-percent").textContent = `${percent}%`;
+
+    $("#elapsed-time").textContent = formatTime(
+      data.elapsed_seconds
+    );
+
+    $("#remaining-time").textContent =
+      data.remaining_seconds == null
+        ? "--:--"
+        : data.status === "completed"
+          ? "00:00"
+          : "~" + formatTime(data.remaining_seconds);
+
+    if (data.diffusion) {
+      const { current_step, total_steps, percent } =
+        data.diffusion;
+
+      $("#diffusion-progress").textContent =
+        `AI generation: ${current_step} / ${total_steps} iterations (${percent}%)`;
+    } else {
+      $("#diffusion-progress").textContent =
+        "Waiting for AI generation...";
+    }
+  }
+
+  function updateGenerationStages(stage) {
+    activeGenerationStage = stage;
+
+    const activeIndex =
+      stage === "completed"
+        ? generationStages.length
+        : generationStages.indexOf(stage);
+
+    document
+      .querySelectorAll("#analysis-stages li")
+      .forEach((row) => {
+        const index = generationStages.indexOf(
+          row.dataset.stage
+        );
+
+        row.classList.toggle(
+          "completed",
+          index < activeIndex
+        );
+
+        row.classList.toggle(
+          "active",
+          index === activeIndex
+        );
+      });
+  }
 
   async function begin() {
     refresh();
@@ -335,7 +425,23 @@
       block: "start",
     });
 
-    progress.removeAttribute("value");
+    updateGenerationProgress({
+      progress_percent: 0,
+      elapsed_seconds: 0,
+      remaining_seconds: null,
+      diffusion: null,
+    });
+    updateGenerationStages("upload");
+    startAnimation();
+    const viewer = $("#real-model-viewer");
+
+    viewer.hidden = true;
+    viewer.removeAttribute("src");
+
+    $("#result-model").hidden = false;
+    $("#result-model").style.visibility = "visible";
+    $("#model-pause").hidden = false;
+    $(".model-badge").hidden = false;
 
     try {
       const job = await LegSenseAPI.analyze(
@@ -352,11 +458,25 @@
 
       while (true) {
         const data = await LegSenseAPI.getJob(activeJobId);
+        updateGenerationProgress(data);
+
+        if (
+          data.stage &&
+          !cancellationRequested &&
+          ["queued", "generating", "calculating", "completed"].includes(data.status)
+        ) {
+          updateGenerationStages(data.stage);
+        }
 
         const stages = {
+          upload: "Uploading photos...",
           queued: "Waiting for GPU...",
-          generating: "Generating 3D model...",
+          background: "Removing background...",
+          loading: "Loading AI model...",
+          generating: "Generating 3D shape...",
+          meshing: "Building 3D mesh...",
           calculating: "Calculating leg volume...",
+          preparing: "Preparing final result...",
           cancelling: "Cancelling generation...",
           cancelled: "Generation cancelled.",
           completed: "Analysis completed.",
@@ -366,7 +486,11 @@
           cancellationRequested &&
             ["queued", "generating", "calculating"].includes(data.status)
             ? "Cancelling generation..."
-            : stages[data.status] || data.status;
+            : stages[
+            ["cancelling", "cancelled", "failed"].includes(data.status)
+              ? data.status
+              : data.stage || data.status
+            ] || data.status;
 
         if (data.status === "cancelled") {
           finishCancellation();
@@ -444,6 +568,16 @@
   // RESULT INTEGRATION POINT: currently creates sample measurements.
 
   function finish(data) {
+    updateGenerationStages("completed");
+
+    $("#result-model").hidden = true;
+    $("#model-pause").hidden = true;
+    $(".model-badge").hidden = true;
+
+    const viewer = $("#real-model-viewer");
+
+    viewer.hidden = false;
+    viewer.src = data.model_url;
     activeRecord = {
       time: Date.now(),
       volume: data.result.volume_cm3,
@@ -690,6 +824,83 @@
 
   }
 
+
+  //
+  //
+  //
+  // Animation loop during real AI generation.
+  let animationFrameId = null;
+  let animationStartTime = null;
+  let animationFraction = 0;
+
+  function frame(now) {
+    if (!busy) {
+      animationFrameId = null;
+      animationStartTime = null;
+      return;
+    }
+
+    if (animationStartTime === null) {
+      animationStartTime = now;
+    }
+
+    let targetFraction = 0.12;
+
+    switch (activeGenerationStage) {
+      case "generating":
+        targetFraction = 0.12 + 0.53 * (diffusionPercent / 100);
+        break;
+
+      case "meshing":
+        targetFraction = 0.75;
+        break;
+
+      case "calculating":
+        targetFraction = 0.85;
+        break;
+
+      case "preparing":
+        targetFraction = 0.95;
+        break;
+
+      case "completed":
+        targetFraction = 1;
+        break;
+    }
+
+    animationFraction +=
+      (targetFraction - animationFraction) * 0.025;
+
+    if (
+      mw > 0 &&
+      mh > 0 &&
+      now - lastModelFrame >= 50
+    ) {
+      drawReconstruction(now, animationFraction);
+    }
+
+    animationFrameId = requestAnimationFrame(frame);
+  }
+
+  function startAnimation() {
+    stopAnimation();
+
+    animationStartTime = null;
+    animationFraction = 0;
+    lastModelFrame = 0;
+    completedBackdrop = 0;
+
+    animationFrameId = requestAnimationFrame(frame);
+  }
+
+  function stopAnimation() {
+    if (animationFrameId !== null) {
+      cancelAnimationFrame(animationFrameId);
+    }
+
+    animationFrameId = null;
+    animationStartTime = null;
+  }
   // Canvas: point cloud → mesh → completed model.
   // function frame(now) {
   // requestAnimationFrame(frame);
@@ -722,15 +933,16 @@
   };
   $("#sample-run").hidden = true;
   $("#download-report").hidden = true;
-  $("#result-model").style.visibility = "hidden";
-  $("#model-pause").hidden = true;
-  $("#analysis-stages").hidden = true;
+  $("#result-model").style.visibility = "visible";
+  $("#model-pause").hidden = false;
+  $("#analysis-stages").hidden = false;
   $("#history").hidden = true;
 
   $(".demo-explanation").textContent =
     "Local reconstruction. Not clinically validated.";
 
-  $(".model-badge").hidden = true;
+  $(".model-badge").hidden = false;
+  $(".model-badge").textContent = "RECONSTRUCTION ANIMATION";
 
   $(".flow-top .label").textContent =
     "LOCAL AI RECONSTRUCTION";

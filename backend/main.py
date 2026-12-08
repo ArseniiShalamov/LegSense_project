@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import subprocess
 import shutil
@@ -74,10 +75,86 @@ def cancel_job(job_id: str):
         }
 
 
+def calculate_progress(stage, diffusion):
+    stage_progress = {
+        "upload": 0,
+        "queued": 2,
+        "background": 3,
+        "loading": 8,
+        "generating": 15,
+        "meshing": 90,
+        "calculating": 97,
+        "preparing": 99,
+        "completed": 100,
+    }
+
+    progress = stage_progress.get(stage, 0)
+
+    if stage == "generating" and diffusion:
+        progress = 15 + 75 * (diffusion["percent"] / 100)
+
+    return round(progress)
+
+
+def read_diffusion_progress(log_path):
+    if not log_path.exists():
+        return None
+
+    progress = None
+
+    with open(log_path, "r", encoding="utf-8", errors="replace") as log:
+        for line in log:
+            match = re.search(r"LEG_PROGRESS:(\d+)/(\d+)", line)
+
+            if match:
+                current_step = int(match.group(1))
+                total_steps = int(match.group(2))
+
+                if total_steps > 0:
+                    progress = {
+                        "percent": round(current_step / total_steps * 100),
+                        "current_step": current_step,
+                        "total_steps": total_steps,
+                    }
+
+    return progress
+
+
+def read_generation_stage(log_path):
+    stage = None
+
+    if not log_path.exists():
+        return stage
+
+    with open(
+        log_path,
+        "r",
+        encoding="utf-8",
+        errors="replace",
+    ) as log:
+        for line in log:
+            if "LEG_STAGE:background" in line:
+                stage = "background"
+            elif "LEG_STAGE:loading" in line:
+                stage = "loading"
+            elif "LEG_STAGE:generating" in line:
+                stage = "generating"
+            elif "LEG_STAGE:meshing" in line:
+                stage = "meshing"
+            elif "FlashVDMVolumeDecoding" in line:
+                stage = "meshing"
+            elif "LEG_STAGE:exporting" in line:
+                stage = "meshing"
+
+    return stage
+
+
 def process_job(job_id, height):
     job_dir = JOBS_DIR / job_id
     input_dir = job_dir / "photos"
     model_path = job_dir / "leg.glb"
+    cleaned_model_path = job_dir / "leg_clean.glb"
+    log_path = job_dir / "generation.log"
 
     cancel_event = job_cancel_events[job_id]
     process = None
@@ -110,6 +187,7 @@ def process_job(job_id, height):
                 return
 
             jobs[job_id]["status"] = "generating"
+            jobs[job_id]["stage"] = "background"
 
         command = [
             sys.executable,
@@ -122,7 +200,7 @@ def process_job(job_id, height):
             "--remove-background",
         ]
 
-        with open(job_dir / "generation.log", "w") as log:
+        with open(log_path, "w") as log:
             process = subprocess.Popen(
                 command,
                 cwd=ROOT,
@@ -137,10 +215,25 @@ def process_job(job_id, height):
                 if check_cancel():
                     return
 
+                stage = read_generation_stage(log_path)
+                diffusion = read_diffusion_progress(log_path)
+
+                with jobs_lock:
+                    if stage is not None:
+                        if stage == "generating":
+                            jobs[job_id].setdefault("diffusion_started_at", monotonic())
+
+                        jobs[job_id]["stage"] = stage
+
+                    if diffusion is not None:
+                        if jobs[job_id].get("diffusion") != diffusion:
+                            jobs[job_id]["diffusion_updated_at"] = monotonic()
+
+                        jobs[job_id]["diffusion"] = diffusion
+
                 try:
                     return_code = process.wait(timeout=1)
                     break
-
                 except subprocess.TimeoutExpired:
                     continue
 
@@ -155,8 +248,14 @@ def process_job(job_id, height):
                 return
 
             jobs[job_id]["status"] = "calculating"
+            jobs[job_id]["stage"] = "calculating"
 
-        result = calculate_volume(model_path, height, axis="y")
+        result = calculate_volume(
+            model_path,
+            height,
+            axis="y",
+            cleaned_output=cleaned_model_path,
+        )
 
         if check_cancel():
             return
@@ -170,6 +269,7 @@ def process_job(job_id, height):
                     "result": result,
                     "model_url": f"/api/jobs/{job_id}/model",
                     "status": "completed",
+                    "stage": "completed",
                 }
             )
 
@@ -202,6 +302,7 @@ def process_job(job_id, height):
                 shutil.rmtree(job_dir, ignore_errors=True)
                 jobs[job_id]["status"] = "cancelled"
 
+            jobs[job_id]["finished_at"] = monotonic()
             job_processes.pop(job_id, None)
             job_cancel_events.pop(job_id, None)
             job_heartbeats.pop(job_id, None)
@@ -258,7 +359,10 @@ def analyze(
         jobs[job_id] = {
             "job_id": job_id,
             "status": "queued",
+            "stage": "queued",
             "height_cm": height,
+            "started_at": monotonic(),
+            "diffusion": None,
         }
 
         job_cancel_events[job_id] = Event()
@@ -281,7 +385,54 @@ def get_job(job_id: str):
         if job_id in job_heartbeats:
             job_heartbeats[job_id] = monotonic()
 
-        return jobs[job_id].copy()
+        data = jobs[job_id].copy()
+
+        started_at = data.pop("started_at")
+        finished_at = data.pop("finished_at", None)
+
+        elapsed = round((finished_at or monotonic()) - started_at)
+
+        progress = calculate_progress(
+            data["stage"],
+            data.get("diffusion"),
+        )
+
+        diffusion_started_at = data.pop("diffusion_started_at", None)
+        diffusion_updated_at = data.pop("diffusion_updated_at", None)
+        diffusion = data.get("diffusion")
+
+        remaining = None
+
+        if data["status"] == "completed":
+            remaining = 0
+
+        elif (
+            data["status"] == "generating"
+            and data["stage"] == "generating"
+            and diffusion
+            and diffusion_started_at is not None
+            and diffusion_updated_at is not None
+        ):
+            completed_steps = diffusion["current_step"]
+            total_steps = diffusion["total_steps"]
+
+            if completed_steps > 0:
+                diffusion_elapsed = diffusion_updated_at - diffusion_started_at
+                average_step_time = diffusion_elapsed / completed_steps
+                remaining_steps = max(0, total_steps - completed_steps)
+
+                time_since_update = monotonic() - diffusion_updated_at
+
+                remaining = max(
+                    0,
+                    round(average_step_time * remaining_steps - time_since_update),
+                )
+
+        data["elapsed_seconds"] = elapsed
+        data["progress_percent"] = progress
+        data["remaining_seconds"] = remaining
+
+        return data
 
 
 @app.get("/api/jobs/{job_id}/model")
@@ -293,9 +444,9 @@ def get_model(job_id: str):
         raise HTTPException(409, "Model is not ready")
 
     return FileResponse(
-        JOBS_DIR / job_id / "leg.glb",
+        JOBS_DIR / job_id / "leg_clean.glb",
         media_type="model/gltf-binary",
-        filename="leg.glb",
+        filename="leg_clean.glb",
     )
 
 
