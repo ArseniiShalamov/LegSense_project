@@ -34,8 +34,12 @@
             v && Number.isFinite(v.volume) && Number.isFinite(v.length) && Number.isFinite(v.time),
         )
         .slice(0, 30);
-  } catch {}
+  } catch { }
   const scanBtn = $("#scan-action");
+  const cancelBtn = $("#cancel-analysis");
+
+  let activeJobId = null;
+  let cancellationRequested = false;
 
   // Form readiness: four photos, leg length and confirmed pose.
   function refresh() {
@@ -209,7 +213,7 @@
         history = [];
         try {
           localStorage.removeItem(storageKey);
-        } catch {}
+        } catch { }
         historyRender();
       };
       detail.append(clear);
@@ -242,87 +246,167 @@
     "Previewing where your model’s volume calculation will run.",
     "Preparing the demonstration report.",
   ];
-  function cancel() {
-    lock(false);
-    flow.hidden = true;
-    scanStatus.textContent = "Preview cancelled. Your selected photos are still available.";
-  }
-  $("#cancel-analysis").onclick = cancel;
+  async function cancel() {
+    if (!busy || cancellationRequested) return;
 
-  // API INTEGRATION POINT: currently starts only the demo timer.
-  
-async function begin() {
-  refresh();
-  if (scanBtn.disabled) return;
+    cancellationRequested = true;
+    cancelBtn.disabled = true;
 
-  lock(true);
+    $("#stage-description").textContent =
+      "Cancelling generation...";
 
-  flow.hidden = false;
-  result.hidden = true;
-  errorBox.hidden = true;
+    if (!activeJobId) return;
 
-  // Cancellation is not supported yet.
-  $("#cancel-analysis").hidden = true;
+    const jobId = activeJobId;
 
-  $("#flow-title").textContent = "Processing your leg.";
-  $("#flow-subtitle").textContent =
-    "Local AI reconstruction in progress.";
+    try {
+      await LegSenseAPI.cancelJob(jobId);
+    } catch (error) {
+      if (activeJobId !== jobId) return;
 
-  $("#source-thumbs").replaceChildren();
-
-  for (const view of ["front", "left", "right", "back"]) {
-    const record = selectedPhotos.get(view);
-    const img = new Image();
-
-    img.src = record.url;
-    img.alt = view + " source photo";
-
-    $("#source-thumbs").append(img);
-  }
-
-  flow.scrollIntoView({
-    behavior: "smooth",
-    block: "start",
-  });
-
-  progress.removeAttribute("value");
-
-  try {
-    const job = await LegSenseAPI.analyze(
-      selectedPhotos,
-      Number(lengthInput.value)
-    );
-
-    while (true) {
-      const data = await LegSenseAPI.getJob(job.job_id);
-
-      const stages = {
-        queued: "Waiting for GPU...",
-        generating: "Generating 3D model...",
-        calculating: "Calculating leg volume...",
-        completed: "Analysis completed.",
-      };
+      cancellationRequested = false;
+      cancelBtn.disabled = false;
 
       $("#stage-description").textContent =
-        stages[data.status] || data.status;
-
-      if (data.status === "failed") {
-        throw new Error(data.error || "Analysis failed");
-      }
-
-      if (data.status === "completed") {
-        finish(data);
-        break;
-      }
-
-      await new Promise(resolve =>
-        setTimeout(resolve, 2000)
-      );
+        "Cancellation failed. Please try again.";
     }
-  } catch (error) {
-    fail(error.message);
   }
-}
+
+
+  cancelBtn.onclick = cancel;
+
+  function finishCancellation() {
+    activeJobId = null;
+    cancellationRequested = false;
+
+    cancelBtn.hidden = true;
+    cancelBtn.disabled = false;
+
+    progress.value = 0;
+    flow.hidden = true;
+
+    lock(false);
+
+    scanStatus.textContent =
+      "Generation cancelled. Your photos are still available.";
+  }
+
+  // API INTEGRATION POINT: currently starts only the demo timer.
+
+
+  async function begin() {
+    refresh();
+    if (scanBtn.disabled) return;
+
+    lock(true);
+
+    activeJobId = null;
+    cancellationRequested = false;
+
+    flow.hidden = false;
+    result.hidden = true;
+    errorBox.hidden = true;
+
+    cancelBtn.hidden = false;
+    cancelBtn.disabled = false;
+    cancelBtn.textContent = "Cancel generation";
+
+    $("#flow-title").textContent = "Processing your leg.";
+    $("#flow-subtitle").textContent =
+      "Local AI reconstruction in progress.";
+
+    $("#stage-description").textContent =
+      "Uploading photos...";
+
+    $("#source-thumbs").replaceChildren();
+
+    for (const view of ["front", "left", "right", "back"]) {
+      const record = selectedPhotos.get(view);
+      const img = new Image();
+
+      img.src = record.url;
+      img.alt = view + " source photo";
+
+      $("#source-thumbs").append(img);
+    }
+
+    flow.scrollIntoView({
+      behavior: "smooth",
+      block: "start",
+    });
+
+    progress.removeAttribute("value");
+
+    try {
+      const job = await LegSenseAPI.analyze(
+        selectedPhotos,
+        Number(lengthInput.value)
+      );
+
+      activeJobId = job.job_id;
+
+      if (cancellationRequested) {
+        cancellationRequested = false;
+        await cancel();
+      }
+
+      while (true) {
+        const data = await LegSenseAPI.getJob(activeJobId);
+
+        const stages = {
+          queued: "Waiting for GPU...",
+          generating: "Generating 3D model...",
+          calculating: "Calculating leg volume...",
+          cancelling: "Cancelling generation...",
+          cancelled: "Generation cancelled.",
+          completed: "Analysis completed.",
+        };
+
+        $("#stage-description").textContent =
+          cancellationRequested &&
+            ["queued", "generating", "calculating"].includes(data.status)
+            ? "Cancelling generation..."
+            : stages[data.status] || data.status;
+
+        if (data.status === "cancelled") {
+          finishCancellation();
+          return;
+        }
+
+        if (data.status === "failed") {
+          throw new Error(data.error || "Analysis failed");
+        }
+
+        if (data.status === "completed") {
+          activeJobId = null;
+          cancellationRequested = false;
+          cancelBtn.hidden = true;
+
+          finish(data);
+          return;
+        }
+
+        await new Promise(resolve =>
+          setTimeout(resolve, 2000)
+        );
+      }
+    } catch (error) {
+      if (activeJobId) {
+        LegSenseAPI.cancelJob(activeJobId).catch(() => { });
+      }
+
+      activeJobId = null;
+      cancellationRequested = false;
+
+      fail(error.message);
+    }
+  }
+
+  window.addEventListener("pagehide", () => {
+    if (activeJobId) {
+      LegSenseAPI.cancelJob(activeJobId).catch(() => { });
+    }
+  });
 
   function fail(message) {
     lock(false);
@@ -358,50 +442,50 @@ async function begin() {
   };
 
   // RESULT INTEGRATION POINT: currently creates sample measurements.
-  
-function finish(data) {
-  activeRecord = {
-    time: Date.now(),
-    volume: data.result.volume_cm3,
-    length: data.height_cm,
-    modelUrl: data.model_url,
-    demo: false,
-  };
 
-  $("#result-volume").textContent =
-    activeRecord.volume.toFixed(2) + " cm³";
+  function finish(data) {
+    activeRecord = {
+      time: Date.now(),
+      volume: data.result.volume_cm3,
+      length: data.height_cm,
+      modelUrl: data.model_url,
+      demo: false,
+    };
 
-  $("#result-length").textContent =
-    activeRecord.length + " cm";
+    $("#result-volume").textContent =
+      activeRecord.volume.toFixed(2) + " cm³";
 
-  $("#result-date").textContent =
-    new Date(activeRecord.time).toLocaleString();
+    $("#result-length").textContent =
+      activeRecord.length + " cm";
 
-  $("#result-change").textContent = "Not evaluated";
+    $("#result-date").textContent =
+      new Date(activeRecord.time).toLocaleString();
 
-  $("#flow-title").textContent =
-    "Your reconstruction is ready.";
+    $("#result-change").textContent = "Not evaluated";
 
-  $("#flow-subtitle").textContent =
-    "Calculated locally. Not clinically validated.";
+    $("#flow-title").textContent =
+      "Your reconstruction is ready.";
 
-  $("#save-status").textContent =
-    "Your 3D model is available for download.";
+    $("#flow-subtitle").textContent =
+      "Calculated locally. Not clinically validated.";
 
-  $("#download-model").textContent = "Download 3D model (GLB)";
+    $("#save-status").textContent =
+      "Your 3D model is available for download.";
 
-  $("#download-model").onclick = () => {
-    const link = document.createElement("a");
-    link.href = activeRecord.modelUrl;
-    link.download = "leg.glb";
-    link.click();
-  };
+    $("#download-model").textContent = "Download 3D model (GLB)";
 
-  progress.value = 100;
-  result.hidden = false;
+    $("#download-model").onclick = () => {
+      const link = document.createElement("a");
+      link.href = activeRecord.modelUrl;
+      link.download = "leg.glb";
+      link.click();
+    };
 
-  lock(false);
-}
+    progress.value = 100;
+    result.hidden = false;
+
+    lock(false);
+  }
 
   const meshCanvas = $("#result-model"),
     meshCtx = meshCanvas.getContext("2d");
@@ -480,64 +564,64 @@ function finish(data) {
         const x = mw * (layer ? 0.7 : 0.28) + drift * mw * 0.025;
         const y = mh * (layer ? 0.34 : 0.65);
         const radius = mw * 0.48;
-        const aurora = ctx.createRadialGradient(x,y,0,x,y,radius);
+        const aurora = ctx.createRadialGradient(x, y, 0, x, y, radius);
         aurora.addColorStop(0, layer ? 'rgba(112,171,231,.13)' : 'rgba(63,228,192,.2)');
         aurora.addColorStop(0.5, 'rgba(88,205,191,.07)');
         aurora.addColorStop(1, 'rgba(88,205,191,0)');
-        ctx.fillStyle = aurora; ctx.fillRect(0,0,mw,mh);
+        ctx.fillStyle = aurora; ctx.fillRect(0, 0, mw, mh);
       }
       // Perspective ground and an extruded plinth give the completed model a stage.
       const darkScene = document.documentElement.dataset.theme === 'dark';
       const horizon = mh * 0.64;
-      const ground = ctx.createLinearGradient(0,horizon,0,mh);
-      ground.addColorStop(0,'rgba(9,69,72,0)');
-      ground.addColorStop(1,darkScene ? 'rgba(3,25,35,.6)' : 'rgba(29,116,120,.2)');
-      ctx.fillStyle=ground; ctx.fillRect(0,horizon,mw,mh-horizon);
+      const ground = ctx.createLinearGradient(0, horizon, 0, mh);
+      ground.addColorStop(0, 'rgba(9,69,72,0)');
+      ground.addColorStop(1, darkScene ? 'rgba(3,25,35,.6)' : 'rgba(29,116,120,.2)');
+      ctx.fillStyle = ground; ctx.fillRect(0, horizon, mw, mh - horizon);
       ctx.save();
-      ctx.beginPath();ctx.rect(0,horizon,mw,mh-horizon);ctx.clip();
-      ctx.lineWidth=.7;
-      for(let i=-8;i<=8;i++) {
-        ctx.beginPath();ctx.moveTo(cx+i*mw*.012,horizon);
-        ctx.lineTo(cx+i*mw*.16,mh);
-        ctx.strokeStyle=darkScene?'rgba(106,213,205,.15)':'rgba(21,117,119,.18)';ctx.stroke();
+      ctx.beginPath(); ctx.rect(0, horizon, mw, mh - horizon); ctx.clip();
+      ctx.lineWidth = .7;
+      for (let i = -8; i <= 8; i++) {
+        ctx.beginPath(); ctx.moveTo(cx + i * mw * .012, horizon);
+        ctx.lineTo(cx + i * mw * .16, mh);
+        ctx.strokeStyle = darkScene ? 'rgba(106,213,205,.15)' : 'rgba(21,117,119,.18)'; ctx.stroke();
       }
-      for(let i=1;i<=9;i++) {
-        const y=horizon+(mh-horizon)*Math.pow(i/9,2);
-        ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(mw,y);ctx.stroke();
+      for (let i = 1; i <= 9; i++) {
+        const y = horizon + (mh - horizon) * Math.pow(i / 9, 2);
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(mw, y); ctx.stroke();
       }
       ctx.restore();
       // A few low-contrast light motes remain behind the leg.
-      for (let i=0;i<16;i++) {
+      for (let i = 0; i < 16; i++) {
         const phase = i * 2.39996;
-        const x = mw * (0.5 + Math.cos(phase) * (0.23 + (i%3)*0.06)) + drift*3;
-        const y = mh * (0.16 + (i/16)*0.65);
-        ctx.beginPath(); ctx.arc(x,y,i%3 === 0 ? 1.4 : 0.9,0,Math.PI*2);
+        const x = mw * (0.5 + Math.cos(phase) * (0.23 + (i % 3) * 0.06)) + drift * 3;
+        const y = mh * (0.16 + (i / 16) * 0.65);
+        ctx.beginPath(); ctx.arc(x, y, i % 3 === 0 ? 1.4 : 0.9, 0, Math.PI * 2);
         ctx.fillStyle = 'rgba(177,255,230,.3)'; ctx.fill();
       }
       ctx.restore();
     }
     // The descending scanner thickens into the same plinth, without a cut.
     if (platformBlend > 0) {
-      ctx.save(); ctx.globalAlpha=platformBlend;
+      ctx.save(); ctx.globalAlpha = platformBlend;
       const darkScene = document.documentElement.dataset.theme === 'dark';
-      const rx=mw*.285, ry=mh*.036, depth=mh*.025*platformBlend;
-      ctx.save();ctx.translate(cx,floorY+depth+9);ctx.scale(rx*1.22,ry*1.8);
-      const shadow=ctx.createRadialGradient(0,0,0,0,0,1);
-      shadow.addColorStop(0,'rgba(0,30,35,.38)');shadow.addColorStop(1,'rgba(0,30,35,0)');
-      ctx.fillStyle=shadow;ctx.fillRect(-1,-1,2,2);ctx.restore();
-      ctx.beginPath();ctx.ellipse(cx,floorY+depth,rx,ry,0,0,Math.PI);
-      ctx.lineTo(cx-rx,floorY);ctx.ellipse(cx,floorY,rx,ry,0,Math.PI,0,true);ctx.closePath();
-      const edge=ctx.createLinearGradient(0,floorY,0,floorY+depth+ry);
-      edge.addColorStop(0,darkScene?'#24575e':'#64b8b1');edge.addColorStop(1,darkScene?'#0d2935':'#348d8c');
-      ctx.fillStyle=edge;ctx.fill();
-      ctx.beginPath();ctx.ellipse(cx,floorY,rx,ry,0,0,Math.PI*2);
-      const top=ctx.createRadialGradient(cx,floorY,0,cx,floorY,rx);
-      top.addColorStop(0,darkScene?'#387a78':'#b0e9db');top.addColorStop(1,darkScene?'#163d49':'#65b9b2');
-      ctx.fillStyle=top;ctx.fill();ctx.strokeStyle='rgba(163,255,224,.7)';ctx.lineWidth=1.2;ctx.stroke();
-      ctx.save();ctx.translate(cx,floorY-2);ctx.scale(rx*.48,ry*.55);
-      const contact=ctx.createRadialGradient(0,0,0,0,0,1);
-      contact.addColorStop(0,'rgba(0,39,44,.42)');contact.addColorStop(1,'rgba(0,39,44,0)');
-      ctx.fillStyle=contact;ctx.fillRect(-1,-1,2,2);ctx.restore();
+      const rx = mw * .285, ry = mh * .036, depth = mh * .025 * platformBlend;
+      ctx.save(); ctx.translate(cx, floorY + depth + 9); ctx.scale(rx * 1.22, ry * 1.8);
+      const shadow = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+      shadow.addColorStop(0, 'rgba(0,30,35,.38)'); shadow.addColorStop(1, 'rgba(0,30,35,0)');
+      ctx.fillStyle = shadow; ctx.fillRect(-1, -1, 2, 2); ctx.restore();
+      ctx.beginPath(); ctx.ellipse(cx, floorY + depth, rx, ry, 0, 0, Math.PI);
+      ctx.lineTo(cx - rx, floorY); ctx.ellipse(cx, floorY, rx, ry, 0, Math.PI, 0, true); ctx.closePath();
+      const edge = ctx.createLinearGradient(0, floorY, 0, floorY + depth + ry);
+      edge.addColorStop(0, darkScene ? '#24575e' : '#64b8b1'); edge.addColorStop(1, darkScene ? '#0d2935' : '#348d8c');
+      ctx.fillStyle = edge; ctx.fill();
+      ctx.beginPath(); ctx.ellipse(cx, floorY, rx, ry, 0, 0, Math.PI * 2);
+      const top = ctx.createRadialGradient(cx, floorY, 0, cx, floorY, rx);
+      top.addColorStop(0, darkScene ? '#387a78' : '#b0e9db'); top.addColorStop(1, darkScene ? '#163d49' : '#65b9b2');
+      ctx.fillStyle = top; ctx.fill(); ctx.strokeStyle = 'rgba(163,255,224,.7)'; ctx.lineWidth = 1.2; ctx.stroke();
+      ctx.save(); ctx.translate(cx, floorY - 2); ctx.scale(rx * .48, ry * .55);
+      const contact = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+      contact.addColorStop(0, 'rgba(0,39,44,.42)'); contact.addColorStop(1, 'rgba(0,39,44,0)');
+      ctx.fillStyle = contact; ctx.fillRect(-1, -1, 2, 2); ctx.restore();
 
       ctx.restore();
     }
@@ -559,13 +643,13 @@ function finish(data) {
     const surface = smoothStep((t - 0.43) / 0.43);
 
     if (surface > 0) {
-      const sorted = faces.map(f => ({f, z: f.reduce((sum, i) => sum + points[i].z, 0) / 3})).sort((a,b) => a.z-b.z);
-      for (const {f, z} of sorted) {
-        const centerY = f.reduce((sum,i) => sum + points[i].y, 0) / 3;
+      const sorted = faces.map(f => ({ f, z: f.reduce((sum, i) => sum + points[i].z, 0) / 3 })).sort((a, b) => a.z - b.z);
+      for (const { f, z } of sorted) {
+        const centerY = f.reduce((sum, i) => sum + points[i].y, 0) / 3;
         const reveal = quiet || !busy ? 1 : smoothStep((scanY - centerY + 65) / 100);
         if (reveal <= 0) continue;
         ctx.beginPath();
-        f.forEach((i,k) => k ? ctx.lineTo(points[i].x,points[i].y) : ctx.moveTo(points[i].x,points[i].y));
+        f.forEach((i, k) => k ? ctx.lineTo(points[i].x, points[i].y) : ctx.moveTo(points[i].x, points[i].y));
         ctx.closePath();
         const shade = clamp01((z + 0.7) / 1.4);
         ctx.fillStyle = `rgba(${12 + shade * 12},${115 + shade * 75},${111 + shade * 58},${surface * reveal * 0.66})`;
@@ -578,30 +662,30 @@ function finish(data) {
     ctx.save();
     ctx.shadowColor = 'rgba(227,247,255,.4)';
     ctx.shadowBlur = busy && !quiet ? 3 : 0;
-    points.forEach((p,i) => {
+    points.forEach((p, i) => {
       const opacity = busy ? smoothStep(t / 0.16) : 1;
       const copies = busy && !quiet ? 3 : 1;
       const surfaceFade = 1 - surface * 0.48;
       for (let n = 0; n < copies; n++) {
-        const spread = (1-p.assembly) * (n + 1) * 13;
+        const spread = (1 - p.assembly) * (n + 1) * 13;
         const satelliteFade = n ? 1 - smoothStep(p.assembly) : 1;
         const radius = n ? 0.65 : (busy ? 1.05 : 1);
         ctx.beginPath();
-        ctx.arc(p.x + Math.cos(i+n*2)*spread, p.y + Math.sin(i+n*2)*spread, radius, 0, Math.PI*2);
+        ctx.arc(p.x + Math.cos(i + n * 2) * spread, p.y + Math.sin(i + n * 2) * spread, radius, 0, Math.PI * 2);
         ctx.fillStyle = `rgba(247,252,255,${opacity * surfaceFade * satelliteFade * (n ? 0.45 : 0.95)})`;
         ctx.fill();
       }
     });
     ctx.restore();
     if (busy && !quiet && t > 0.38) {
-      const beam = ctx.createLinearGradient(0,scanY-35,0,scanY+12);
-      beam.addColorStop(0,'rgba(100,255,220,0)');
-      beam.addColorStop(0.8,'rgba(100,255,220,.13)');
-      beam.addColorStop(1,'rgba(100,255,220,0)');
-      ctx.save();ctx.globalAlpha=1-platformBlend;
-      ctx.fillStyle=beam; ctx.fillRect(mw*.16,scanY-35,mw*.73,47);ctx.restore();
-      ctx.beginPath(); ctx.ellipse(cx,scanY,mw*(.27+.015*platformBlend),9+(mh*.036-9)*platformBlend,0,0,Math.PI*2);
-      ctx.strokeStyle='rgba(164,255,228,.8)'; ctx.lineWidth=1.3; ctx.stroke();
+      const beam = ctx.createLinearGradient(0, scanY - 35, 0, scanY + 12);
+      beam.addColorStop(0, 'rgba(100,255,220,0)');
+      beam.addColorStop(0.8, 'rgba(100,255,220,.13)');
+      beam.addColorStop(1, 'rgba(100,255,220,0)');
+      ctx.save(); ctx.globalAlpha = 1 - platformBlend;
+      ctx.fillStyle = beam; ctx.fillRect(mw * .16, scanY - 35, mw * .73, 47); ctx.restore();
+      ctx.beginPath(); ctx.ellipse(cx, scanY, mw * (.27 + .015 * platformBlend), 9 + (mh * .036 - 9) * platformBlend, 0, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(164,255,228,.8)'; ctx.lineWidth = 1.3; ctx.stroke();
     }
 
   }

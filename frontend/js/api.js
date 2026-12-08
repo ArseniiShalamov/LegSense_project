@@ -33,10 +33,25 @@ const LegSenseAPI = {
   },
 
   async getJob(jobId) {
-    const response = await fetch(`/api/jobs/${jobId}`);
+    const response = await fetch(`/api/jobs/${jobId}`, {
+      cache: "no-store",
+    });
 
     if (!response.ok) {
       throw new Error("Could not retrieve job status");
+    }
+
+    return await response.json();
+  },
+
+  async cancelJob(jobId) {
+    const response = await fetch(`/api/jobs/${jobId}/cancel`, {
+      method: "POST",
+      keepalive: true,
+    });
+
+    if (!response.ok) {
+      throw new Error("Could not cancel generation");
     }
 
     return await response.json();

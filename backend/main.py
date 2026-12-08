@@ -1,11 +1,11 @@
-
 import os
 import sys
 import subprocess
 import shutil
 from pathlib import Path
 from uuid import uuid4
-from threading import Lock
+from threading import Lock, Event
+from time import monotonic
 
 from PIL import Image, ImageOps
 from fastapi import (
@@ -31,22 +31,21 @@ app = FastAPI(title="LegSense API", version="1.0.0")
 
 jobs = {}
 gpu_lock = Lock()
+jobs_lock = Lock()
+
+job_processes = {}
+job_cancel_events = {}
+job_heartbeats = {}
+
+HEARTBEAT_TIMEOUT = 30
 
 # Offline model configuration
-os.environ["HF_HOME"] = str(
-    ROOT.parent / "model_cache" / "huggingface"
-)
-os.environ["U2NET_HOME"] = str(
-    ROOT.parent / "model_cache" / "u2net"
-)
-os.environ["HY3DGEN_MODELS"] = str(
-    ROOT.parent / "model_cache" / "hy3dgen"
-)
+os.environ["HF_HOME"] = str(ROOT.parent / "model_cache" / "huggingface")
+os.environ["U2NET_HOME"] = str(ROOT.parent / "model_cache" / "u2net")
+os.environ["HY3DGEN_MODELS"] = str(ROOT.parent / "model_cache" / "hy3dgen")
 os.environ["HF_HUB_OFFLINE"] = "1"
 os.environ["TRANSFORMERS_OFFLINE"] = "1"
-os.environ["PYTHONPATH"] = str(
-    ROOT.parent / "Hunyuan3D-2"
-)
+os.environ["PYTHONPATH"] = str(ROOT.parent / "Hunyuan3D-2")
 
 
 @app.get("/api/health")
@@ -54,53 +53,161 @@ def health():
     return {"status": "ok"}
 
 
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_job(job_id: str):
+    with jobs_lock:
+        if job_id not in jobs:
+            raise HTTPException(404, "Job not found")
+
+        if jobs[job_id]["status"] in {"completed", "failed", "cancelled"}:
+            return {
+                "job_id": job_id,
+                "status": jobs[job_id]["status"],
+            }
+
+        job_cancel_events[job_id].set()
+        jobs[job_id]["status"] = "cancelling"
+
+        return {
+            "job_id": job_id,
+            "status": "cancelling",
+        }
+
+
 def process_job(job_id, height):
     job_dir = JOBS_DIR / job_id
     input_dir = job_dir / "photos"
     model_path = job_dir / "leg.glb"
 
-    with gpu_lock:
-        try:
+    cancel_event = job_cancel_events[job_id]
+    process = None
+    gpu_acquired = False
+
+    def check_cancel():
+        with jobs_lock:
+            if monotonic() - job_heartbeats[job_id] > HEARTBEAT_TIMEOUT:
+                cancel_event.set()
+
+            if cancel_event.is_set():
+                jobs[job_id]["status"] = "cancelling"
+                return True
+
+        return False
+
+    try:
+        # Wait for GPU without ignoring cancellation
+        while not gpu_acquired:
+            if check_cancel():
+                return
+
+            gpu_acquired = gpu_lock.acquire(timeout=1)
+
+        if check_cancel():
+            return
+
+        with jobs_lock:
+            if cancel_event.is_set():
+                return
+
             jobs[job_id]["status"] = "generating"
 
-            command = [
-                sys.executable,
-                str(ROOT / "generation" /
-                    "fast_shape_gen_multiview.py"),
-                "--input", str(input_dir),
-                "--output", str(model_path),
-                "--remove-background",
-            ]
+        command = [
+            sys.executable,
+            "-u",
+            str(ROOT / "generation" / "fast_shape_gen_multiview.py"),
+            "--input",
+            str(input_dir),
+            "--output",
+            str(model_path),
+            "--remove-background",
+        ]
 
-            with open(job_dir / "generation.log", "w") as log:
-                subprocess.run(
-                    command,
-                    cwd=ROOT,
-                    stdout=log,
-                    stderr=subprocess.STDOUT,
-                    check=True,
-                )
+        with open(job_dir / "generation.log", "w") as log:
+            process = subprocess.Popen(
+                command,
+                cwd=ROOT,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
+
+            with jobs_lock:
+                job_processes[job_id] = process
+
+            while True:
+                if check_cancel():
+                    return
+
+                try:
+                    return_code = process.wait(timeout=1)
+                    break
+
+                except subprocess.TimeoutExpired:
+                    continue
+
+            if return_code != 0:
+                raise RuntimeError(f"Generation failed with exit code {return_code}")
+
+        if check_cancel():
+            return
+
+        with jobs_lock:
+            if cancel_event.is_set():
+                return
 
             jobs[job_id]["status"] = "calculating"
 
-            result = calculate_volume(
-                model_path, height, axis="y"
+        result = calculate_volume(model_path, height, axis="y")
+
+        if check_cancel():
+            return
+
+        with jobs_lock:
+            if cancel_event.is_set():
+                return
+
+            jobs[job_id].update(
+                {
+                    "result": result,
+                    "model_url": f"/api/jobs/{job_id}/model",
+                    "status": "completed",
+                }
             )
 
-            jobs[job_id].update({
-                "result": result,
-                "model_url": f"/api/jobs/{job_id}/model",
-                "status": "completed",
-            })
+    except Exception as exc:
+        with jobs_lock:
+            if not cancel_event.is_set():
+                jobs[job_id].update(
+                    {
+                        "error": str(exc),
+                        "status": "failed",
+                    }
+                )
 
-        except Exception as exc:
-            jobs[job_id].update({
-                "error": str(exc),
-                "status": "failed",
-            })
+    finally:
+        # Stop the generation process before releasing GPU
+        if process is not None and process.poll() is None:
+            process.terminate()
 
-        finally:
-            shutil.rmtree(input_dir, ignore_errors=True)
+            try:
+                process.wait(timeout=5)
+
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+        shutil.rmtree(input_dir, ignore_errors=True)
+
+        with jobs_lock:
+            if cancel_event.is_set():
+                shutil.rmtree(job_dir, ignore_errors=True)
+                jobs[job_id]["status"] = "cancelled"
+
+            job_processes.pop(job_id, None)
+            job_cancel_events.pop(job_id, None)
+            job_heartbeats.pop(job_id, None)
+
+        if gpu_acquired:
+            gpu_lock.release()
 
 
 @app.post("/api/analyze", status_code=202)
@@ -134,9 +241,7 @@ def analyze(
                     raise ValueError("Use JPEG, PNG or WebP photos")
 
                 image = ImageOps.exif_transpose(image)
-                image.convert("RGBA").save(
-                    input_dir / f"{view}.png"
-                )
+                image.convert("RGBA").save(input_dir / f"{view}.png")
 
     except Exception:
         shutil.rmtree(job_dir, ignore_errors=True)
@@ -149,15 +254,17 @@ def analyze(
         for photo in photos.values():
             photo.file.close()
 
-    jobs[job_id] = {
-        "job_id": job_id,
-        "status": "queued",
-        "height_cm": height,
-    }
+    with jobs_lock:
+        jobs[job_id] = {
+            "job_id": job_id,
+            "status": "queued",
+            "height_cm": height,
+        }
 
-    background_tasks.add_task(
-        process_job, job_id, height
-    )
+        job_cancel_events[job_id] = Event()
+        job_heartbeats[job_id] = monotonic()
+
+    background_tasks.add_task(process_job, job_id, height)
 
     return {
         "job_id": job_id,
@@ -167,10 +274,14 @@ def analyze(
 
 @app.get("/api/jobs/{job_id}")
 def get_job(job_id: str):
-    if job_id not in jobs:
-        raise HTTPException(404, "Job not found")
+    with jobs_lock:
+        if job_id not in jobs:
+            raise HTTPException(404, "Job not found")
 
-    return jobs[job_id]
+        if job_id in job_heartbeats:
+            job_heartbeats[job_id] = monotonic()
+
+        return jobs[job_id].copy()
 
 
 @app.get("/api/jobs/{job_id}/model")
