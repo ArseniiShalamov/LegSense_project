@@ -26,6 +26,9 @@
     pointerActive = false;
   const pointer = { x: 0, y: 0 },
     smooth = { x: 0, y: 0 };
+  function isLightMode() {
+    return document.body.classList.contains("light-mode");
+  }
   const points = Array.from({ length: LEG_CONFIG.background.desktopCount }, (_, i) => ({
     x: ((i * 73.17 + 19) % 100) / 100,
     y: ((i * 37.31 + 11) % 100) / 100,
@@ -34,13 +37,25 @@
     size: 1.1 + (i % 4) * 0.3,
   }));
   function resize() {
+    if (isLightMode()) {
+      width = 0;
+      height = 0;
+
+      if (canvas.width !== 1) canvas.width = 1;
+      if (canvas.height !== 1) canvas.height = 1;
+
+      return;
+    }
+
     width = innerWidth;
     height = innerHeight;
-    const ratio = 1;
-    canvas.width = Math.round(width * ratio);
-    canvas.height = Math.round(height * ratio);
-    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-    paint();
+
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+
+    if (!document.hidden) paint();
   }
   // Rasterize the soft glow once, rather than recomputing large gradients each frame.
   const glowSprite = document.createElement("canvas");
@@ -58,7 +73,7 @@
     ctx.globalAlpha = 1;
   }
   function paint(delta = 1 / 60) {
-    if (!width || !height) return;
+    if (isLightMode() || !width || !height) return;
     ctx.clearRect(0, 0, width, height);
     const movement = reduce.matches ? 0 : 1;
     const px = smooth.x * movement,
@@ -150,7 +165,7 @@
   }
 
   function frame(now) {
-    if (document.hidden || reduce.matches) {
+    if (isLightMode() || document.hidden || reduce.matches) {
       frameId = 0;
       return;
     }
@@ -167,16 +182,40 @@
   }
   function sync() {
     cancelAnimationFrame(frameId);
+
     frameId = 0;
     previous = 0;
+    lastPaint = 0;
+
+    if (isLightMode()) {
+      pointerActive = false;
+
+      smooth.x = 0;
+      smooth.y = 0;
+
+      resize();
+      return;
+    }
+
     if (document.hidden) return;
-    paint();
-    if (!reduce.matches) frameId = requestAnimationFrame(frame);
+
+    resize();
+
+    if (!reduce.matches) {
+      frameId = requestAnimationFrame(frame);
+    }
   }
   addEventListener(
     "pointermove",
     (e) => {
-      if (e.pointerType !== "mouse" || !fine.matches || reduce.matches) return;
+      if (
+        isLightMode() ||
+        e.pointerType !== "mouse" ||
+        !fine.matches ||
+        reduce.matches
+      ) {
+        return;
+      }
       pointer.x = e.clientX;
       pointer.y = e.clientY;
       pointerActive = true;
@@ -187,7 +226,7 @@
   addEventListener("blur", () => (pointerActive = false));
   addEventListener("resize", resize, { passive: true });
   document.addEventListener("visibilitychange", sync);
+  document.addEventListener("performance-mode-change", sync);
   reduce.addEventListener("change", sync);
-  resize();
   sync();
 })();

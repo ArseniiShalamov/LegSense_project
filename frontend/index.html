@@ -228,6 +228,20 @@
             </button>
           </div>
           <div class="scan-bar">
+            <div class="performance-settings">
+              <div class="performance-description">
+                <strong>Reconstruction animation</strong>
+                <p id="performance-mode-description">
+                  Light Mode — reduced resource usage
+                </p>
+              </div>
+
+              <label class="performance-switch">
+                <input type="checkbox" id="animation-toggle" role="switch"
+                  aria-label="Enable reconstruction animation" />
+                <span class="performance-slider"></span>
+              </label>
+            </div>
             <div>
               <div class="measurement">
                 <label for="leg-length">Measured leg length</label><span class="length-field"><input id="leg-length"
@@ -252,7 +266,20 @@
           </div>
           <div class="flow-layout">
             <div class="reconstruction">
-              <canvas id="result-model" aria-label="Illustrative 3D leg mesh. Drag to rotate."></canvas>
+              <canvas id="result-model" aria-label="Illustrative 3D leg mesh. Drag to rotate." hidden></canvas>
+
+              <div id="light-mode-preview" class="light-mode-preview">
+                <div class="light-mode-icon">⬡</div>
+
+                <h3>Generating your 3D model</h3>
+
+                <p>
+                  Reconstruction animation is disabled to reduce
+                  computer resource usage.
+                </p>
+
+                <span class="light-mode-badge">LIGHT MODE</span>
+              </div>
               <model-viewer id="real-model-viewer" alt="Reconstructed 3D leg model" camera-controls auto-rotate
                 auto-rotate-delay="3000" rotation-per-second="15deg" interaction-prompt="none" shadow-intensity="0.8"
                 exposure="1" hidden></model-viewer>
@@ -288,11 +315,6 @@
                   <div>
                     <span>Elapsed time</span>
                     <strong id="elapsed-time">00:00</strong>
-                  </div>
-
-                  <div>
-                    <span>Estimated remaining</span>
-                    <strong id="remaining-time">--:--</strong>
                   </div>
                 </div>
               </div>

@@ -50,15 +50,30 @@ for (let j = 0; j < rings.length - 1; j++)
 // Match the canvas dimensions to its visible size and screen density.
 function resize() {
   const r = canvas.getBoundingClientRect();
+
   w = r.width;
   h = r.height;
-  dpr = Math.min(devicePixelRatio, 2);
-  canvas.width = w * dpr;
-  canvas.height = h * dpr;
+
+  if (!w || !h) return;
+
+  dpr = isHeroLightMode()
+    ? 1
+    : Math.min(devicePixelRatio, 2);
+
+  const targetWidth = Math.round(w * dpr);
+  const targetHeight = Math.round(h * dpr);
+
+  if (canvas.width !== targetWidth) {
+    canvas.width = targetWidth;
+  }
+
+  if (canvas.height !== targetHeight) {
+    canvas.height = targetHeight;
+  }
+
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
-addEventListener("resize", resize);
-resize();
+
 function ellipse(x, y, rx, ry, color, line = 1) {
   ctx.beginPath();
   ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
@@ -68,12 +83,54 @@ function ellipse(x, y, rx, ry, color, line = 1) {
 }
 // Draw the mesh, glowing nodes, scan band and surrounding rings.
 let tick = 0,
+  lastLegFrame = 0,
+  heroFrameId = null,
+  heroVisible = false;
+
+function isHeroLightMode() {
+  return document.body.classList.contains("light-mode");
+}
+
+function canAnimateHero() {
+  return (
+    !isHeroLightMode() &&
+    !document.hidden &&
+    heroVisible &&
+    !paused
+  );
+}
+
+function stopHeroAnimation() {
+  if (heroFrameId !== null) {
+    cancelAnimationFrame(heroFrameId);
+  }
+
+  heroFrameId = null;
   lastLegFrame = 0;
+}
+
+function heroFrame(now) {
+  heroFrameId = null;
+  if (!canAnimateHero()) return;
+  draw(now);
+  heroFrameId = requestAnimationFrame(heroFrame);
+}
+
+function syncHeroAnimation() {
+  stopHeroAnimation();
+  if (document.hidden || !heroVisible) return;
+  draw();
+  if (canAnimateHero()) {
+    heroFrameId = requestAnimationFrame(heroFrame);
+  }
+}
 function draw(now = performance.now()) {
-  requestAnimationFrame(draw);
-  const elapsed = lastLegFrame ? Math.min((now - lastLegFrame) / 1000, 0.1) : 1 / 60;
+  if (document.hidden || !heroVisible || !w || !h) return;
+  const elapsed = lastLegFrame
+    ? Math.min((now - lastLegFrame) / 1000, 0.1)
+    : 0;
   lastLegFrame = now;
-  if (!paused) {
+  if (canAnimateHero()) {
     angle -= elapsed * LEG_CONFIG.hero.rotationSpeed;
     tick += elapsed * 0.72;
   }
@@ -164,16 +221,20 @@ function draw(now = performance.now()) {
   ctx.restore();
 }
 // Mouse interaction and pause control.
-draw();
 canvas.addEventListener("pointerdown", (e) => {
+  if (isHeroLightMode()) return;
   drag = true;
   lastX = e.clientX;
   canvas.setPointerCapture(e.pointerId);
 });
 canvas.addEventListener("pointermove", (e) => {
-  if (drag) {
-    angle += (e.clientX - lastX) * LEG_CONFIG.hero.dragSensitivity;
-    lastX = e.clientX;
+  if (!drag || isHeroLightMode()) return;
+
+  angle += (e.clientX - lastX) * LEG_CONFIG.hero.dragSensitivity;
+  lastX = e.clientX;
+
+  if (paused) {
+    draw();
   }
 });
 canvas.addEventListener("pointerup", () => (drag = false));
@@ -185,8 +246,53 @@ function setPause() {
 }
 setPause();
 pause.onclick = () => {
+  if (isHeroLightMode()) return;
   paused = !paused;
   setPause();
+  syncHeroAnimation();
 };
 canvas.addEventListener("lostpointercapture", () => (drag = false));
 window.addEventListener("blur", () => (drag = false));
+
+function updateHeroPerformanceMode() {
+  drag = false;
+
+  pause.disabled = isHeroLightMode();
+
+  resize();
+  syncHeroAnimation();
+}
+
+const heroObserver = new IntersectionObserver(
+  (entries) => {
+    heroVisible = entries[0].isIntersecting;
+
+    if (heroVisible) {
+      resize();
+    }
+
+    syncHeroAnimation();
+  },
+  {
+    threshold: 0,
+  }
+);
+
+heroObserver.observe(canvas);
+
+addEventListener("resize", () => {
+  resize();
+  syncHeroAnimation();
+});
+
+document.addEventListener(
+  "visibilitychange",
+  syncHeroAnimation
+);
+
+document.addEventListener(
+  "performance-mode-change",
+  updateHeroPerformanceMode
+);
+
+updateHeroPerformanceMode();

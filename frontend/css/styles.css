@@ -2302,3 +2302,191 @@ nav {
     height: 320px;
   }
 }
+
+/* Performance mode settings */
+
+.performance-settings {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  margin-top: 24px;
+  padding: 20px 24px;
+  border: 1px solid #75a39e40;
+  border-radius: 20px;
+  background: #75a39e0d;
+  text-align: start;
+}
+
+.performance-description strong {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.performance-description p {
+  margin: 7px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  opacity: 0.75;
+}
+
+/* Animation toggle switch */
+
+.performance-switch {
+  position: relative;
+  display: inline-block;
+  width: 52px;
+  height: 30px;
+  flex-shrink: 0;
+  direction: ltr;
+  cursor: pointer;
+}
+
+.performance-switch input {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.performance-slider {
+  position: absolute;
+  inset: 0;
+  background: #9baeb0;
+  border-radius: 30px;
+  pointer-events: none;
+  transition: background 0.2s ease;
+}
+
+.performance-slider::before {
+  content: "";
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  left: 4px;
+  top: 4px;
+  border-radius: 50%;
+  background: #ffffff;
+  transition: transform 0.2s ease;
+}
+
+.performance-switch input:checked + .performance-slider {
+  background: #159d90;
+}
+
+.performance-switch input:checked + .performance-slider::before {
+  transform: translateX(22px);
+}
+
+.performance-switch input:focus-visible + .performance-slider {
+  outline: 3px solid #159d90;
+  outline-offset: 4px;
+}
+
+/* Static reconstruction preview for Light Mode */
+
+.light-mode-preview {
+  min-height: 420px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 35px 25px 100px;
+  text-align: center;
+}
+
+.light-mode-icon {
+  width: 80px;
+  height: 80px;
+  display: grid;
+  place-items: center;
+  border: 1px solid #159d9040;
+  border-radius: 24px;
+  background: #159d9015;
+  color: #159d90;
+  font-size: 48px;
+}
+
+.light-mode-preview h3 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+}
+
+.light-mode-preview p {
+  max-width: 300px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.7;
+  opacity: 0.75;
+}
+
+.light-mode-badge {
+  padding: 7px 12px;
+  border: 1px solid #159d9040;
+  border-radius: 20px;
+  color: #159d90;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 1px;
+}
+
+/* Single elapsed time counter */
+
+.generation-timers {
+  grid-template-columns: 1fr;
+}
+
+/* Hidden preview elements */
+
+#light-mode-preview[hidden],
+#result-model[hidden],
+#real-model-viewer[hidden] {
+  display: none !important;
+}
+
+/* Reduced visual effects */
+
+body.light-mode .float {
+  animation: none !important;
+  backdrop-filter: none;
+}
+
+body.light-mode #analysis-stages li::before {
+  animation: none !important;
+}
+
+body.light-mode .ambient-background {
+  display: none;
+}
+
+body.light-mode progress::-webkit-progress-value {
+  transition: none;
+}
+
+/* Mobile layout */
+
+@media (max-width: 720px) {
+  .performance-settings {
+    padding: 16px 18px;
+  }
+
+  .performance-description strong {
+    font-size: 14px;
+  }
+
+  .performance-description p {
+    font-size: 12px;
+  }
+
+  .light-mode-preview {
+    min-height: 360px;
+  }
+
+  .light-mode-preview h3 {
+    font-size: 19px;
+  }
+}

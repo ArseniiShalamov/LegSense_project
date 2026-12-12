@@ -5,6 +5,12 @@
 (() => {
   if (!("IntersectionObserver" in window)) return;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  function isScrollMotionDisabled() {
+    return (
+      reduced.matches ||
+      document.body.classList.contains("light-mode")
+    );
+  }
   const groups = [
     [".features .feature", "rise"],
     [".angle-grid .angle-card", "rise"],
@@ -19,17 +25,23 @@
     element.classList.add("scroll-reveal");
     element.dataset.reveal = style;
     element.style.setProperty("--reveal-delay", delay + "ms");
-    if (reduced.matches) element.classList.add("is-visible");
-    else { observer.observe(element); resetObserver.observe(element); }
+    if (isScrollMotionDisabled()) {
+      element.classList.add("is-visible");
+    } else {
+      observer.observe(element);
+      resetObserver.observe(element);
+    }
   }
   // Reveal before the element is fully visible. Reset only after it leaves a
   // larger viewport, so reversing direction near the edge cannot cause flicker.
   const observer = new IntersectionObserver((entries) => {
+    if (isScrollMotionDisabled()) return;
     for (const entry of entries) {
       if (entry.isIntersecting) entry.target.classList.add("is-visible");
     }
   }, { threshold: 0, rootMargin: "0px 0px -55px 0px" });
   const resetObserver = new IntersectionObserver((entries) => {
+    if (isScrollMotionDisabled()) return;
     for (const entry of entries) {
       if (!entry.isIntersecting && !(entry.target.contains(document.activeElement) && document.activeElement.matches(":focus-visible"))) {
         entry.target.classList.remove("is-visible");
@@ -46,25 +58,48 @@
   document
     .querySelectorAll(".feature .icon")
     .forEach((el, i) => prepare(el, "icon", (i % 4) * 110 + 120));
-  document.documentElement.classList.add("scroll-motion");
   // Keep focused controls immediately visible, including keyboard navigation.
   document.addEventListener("focusin", (event) => {
     for (let el = event.target; el && el !== document.body; el = el.parentElement) {
       if (staged.has(el)) {
         el.classList.add("is-visible");
-        
+
       }
     }
   });
-  reduced.addEventListener("change", () => {
-    if (reduced.matches) {
-      observer.disconnect();
-      resetObserver.disconnect();
-      staged.forEach((el) => el.classList.add("is-visible"));
-    } else {
-      staged.forEach((el) => { observer.observe(el); resetObserver.observe(el); });
+  function syncScrollMotion() {
+    observer.disconnect();
+    resetObserver.disconnect();
+
+    const disabled = isScrollMotionDisabled();
+
+    document.documentElement.classList.toggle(
+      "scroll-motion",
+      !disabled
+    );
+
+    if (disabled) {
+      staged.forEach((el) => {
+        el.classList.add("is-visible");
+      });
+
+      return;
     }
-  });
+
+    staged.forEach((el) => {
+      observer.observe(el);
+      resetObserver.observe(el);
+    });
+  }
+
+  reduced.addEventListener("change", syncScrollMotion);
+
+  document.addEventListener(
+    "performance-mode-change",
+    syncScrollMotion
+  );
+
+  syncScrollMotion();
   // On-page links reveal their destination promptly, without delaying navigation.
   document.addEventListener("click", (event) => {
     const anchor = event.target.closest('a[href^="#"]');
@@ -72,7 +107,7 @@
     const target = document.getElementById(anchor.getAttribute("href").slice(1));
     if (target && staged.has(target)) {
       target.classList.add("is-visible");
-      
+
     }
   });
 })();

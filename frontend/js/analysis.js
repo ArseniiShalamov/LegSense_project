@@ -37,6 +37,11 @@
   } catch { }
   const scanBtn = $("#scan-action");
   const cancelBtn = $("#cancel-analysis");
+  const animationToggle = $("#animation-toggle");
+  const lightModePreview = $("#light-mode-preview");
+  const modeDescription = $("#performance-mode-description");
+
+  let animationEnabled = false;
 
   const generationStages = [
     "upload",
@@ -60,19 +65,33 @@
     scanBtn.disabled =
       busy ||
       pending.size > 0 ||
+      pendingPhotoLoads.size > 0 ||
       selectedPhotos.size !== 4 ||
       !pose.checked ||
       !lengthInput.value ||
       !lengthInput.validity.valid;
-    if (!busy && selectedPhotos.size === 4)
-      scanStatus.textContent = !pose.checked
-        ? "Confirm the pose and framing checklist to continue."
-        : scanBtn.disabled
-          ? "Enter a length between 10 and 150 cm."
-          : "Ready to generate your 3D model.";
+
+    if (busy) return;
+
+    if (pendingPhotoLoads.size > 0 || pending.size > 0) {
+      scanStatus.textContent = "Opening photos...";
+      return;
+    }
+
+    if (selectedPhotos.size !== 4) {
+      scanStatus.textContent = "";
+      return;
+    }
+
+    scanStatus.textContent = !pose.checked
+      ? "Confirm the pose and framing checklist to continue."
+      : scanBtn.disabled
+        ? "Enter a length between 10 and 150 cm."
+        : "Ready to generate your 3D model.";
   }
   pose.addEventListener("change", refresh);
   lengthInput.addEventListener("input", refresh);
+  document.addEventListener("photos-updated", refresh);
   const slotObserver = new MutationObserver(refresh);
   slots.forEach((slot) =>
     slotObserver.observe(slot, { subtree: true, attributes: true, attributeFilter: ["hidden"] }),
@@ -338,13 +357,6 @@
       data.elapsed_seconds
     );
 
-    $("#remaining-time").textContent =
-      data.remaining_seconds == null
-        ? "--:--"
-        : data.status === "completed"
-          ? "00:00"
-          : "~" + formatTime(data.remaining_seconds);
-
     if (data.diffusion) {
       const { current_step, total_steps, percent } =
         data.diffusion;
@@ -428,20 +440,19 @@
     updateGenerationProgress({
       progress_percent: 0,
       elapsed_seconds: 0,
-      remaining_seconds: null,
       diffusion: null,
     });
     updateGenerationStages("upload");
-    startAnimation();
+
     const viewer = $("#real-model-viewer");
 
     viewer.hidden = true;
     viewer.removeAttribute("src");
 
-    $("#result-model").hidden = false;
-    $("#result-model").style.visibility = "visible";
-    $("#model-pause").hidden = false;
-    $(".model-badge").hidden = false;
+    animationFraction = 0;
+    completedBackdrop = 0;
+
+    applyPerformanceMode();
 
     try {
       const job = await LegSenseAPI.analyze(
@@ -534,6 +545,26 @@
 
   function fail(message) {
     lock(false);
+
+    dragging = false;
+
+    lightModePreview.hidden = true;
+    meshCanvas.hidden = true;
+    $("#model-pause").hidden = true;
+    $(".model-badge").hidden = true;
+    $("#real-model-viewer").hidden = true;
+
+    $("#flow-title").textContent = "Generation failed.";
+    $("#flow-subtitle").textContent =
+      "Please review the error and try again.";
+
+    $("#stage-description").textContent =
+      "Generation stopped.";
+
+    stageRows.forEach((row) => {
+      row.classList.remove("active");
+    });
+
     errorBox.hidden = false;
     $("#analysis-error-text").textContent = message;
     $("#cancel-analysis").hidden = true;
@@ -568,6 +599,9 @@
   // RESULT INTEGRATION POINT: currently creates sample measurements.
 
   function finish(data) {
+    stopAnimation();
+    lightModePreview.hidden = true;
+
     updateGenerationStages("completed");
 
     $("#result-model").hidden = true;
@@ -834,7 +868,7 @@
   let animationFraction = 0;
 
   function frame(now) {
-    if (!busy) {
+    if (!busy || !animationEnabled) {
       animationFrameId = null;
       animationStartTime = null;
       return;
@@ -885,10 +919,10 @@
   function startAnimation() {
     stopAnimation();
 
+    if (!busy || !animationEnabled) return;
+
     animationStartTime = null;
-    animationFraction = 0;
     lastModelFrame = 0;
-    completedBackdrop = 0;
 
     animationFrameId = requestAnimationFrame(frame);
   }
@@ -901,6 +935,60 @@
     animationFrameId = null;
     animationStartTime = null;
   }
+
+  function applyPerformanceMode() {
+    animationEnabled = animationToggle.checked;
+
+    document.body.classList.toggle(
+      "light-mode",
+      !animationEnabled
+    );
+
+    modeDescription.textContent = animationEnabled
+      ? "Full Mode — reconstruction animation enabled"
+      : "Light Mode — reduced resource usage";
+
+    if (busy) {
+      meshCanvas.hidden = !animationEnabled;
+      lightModePreview.hidden = animationEnabled;
+
+      $("#model-pause").hidden = !animationEnabled;
+      $(".model-badge").hidden = !animationEnabled;
+
+      if (animationEnabled) {
+        meshCanvas.style.visibility = "visible";
+        size();
+
+        if (animationFrameId === null) {
+          startAnimation();
+        }
+      } else {
+        dragging = false;
+        stopAnimation();
+
+        meshCanvas.width = 1;
+        meshCanvas.height = 1;
+
+        mw = 0;
+        mh = 0;
+      }
+    } else {
+      stopAnimation();
+    }
+
+    document.dispatchEvent(
+      new CustomEvent("performance-mode-change", {
+        detail: {
+          animationEnabled: animationEnabled
+        }
+      })
+    );
+  }
+
+  animationToggle.addEventListener(
+    "change",
+    applyPerformanceMode
+  );
   // Canvas: point cloud → mesh → completed model.
   // function frame(now) {
   // requestAnimationFrame(frame);
@@ -936,7 +1024,7 @@
   $("#result-model").style.visibility = "visible";
   $("#model-pause").hidden = false;
   $("#analysis-stages").hidden = false;
-  $("#history").hidden = true;
+  // $("#history").hidden = true;
 
   $(".demo-explanation").textContent =
     "Local reconstruction. Not clinically validated.";
@@ -949,5 +1037,15 @@
 
   $(".result-heading .label").textContent =
     "YOUR RESULT";
+  animationToggle.checked = false;
+
+  $("#result-model").hidden = true;
+  $("#model-pause").hidden = true;
+  $(".model-badge").hidden = true;
+
+  lightModePreview.hidden = false;
+
+  applyPerformanceMode();
+
   refresh();
 })();
